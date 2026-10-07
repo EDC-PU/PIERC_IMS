@@ -25,7 +25,7 @@ export const metadata: Metadata = {
   },
   description:
     "Official incubation portal for Parul Innovation & Entrepreneurship Research Centre (PIERC) at Parul University. Apply for startup funding, incubation, mentorship, SSIP 2.0 grants, and FabLab prototyping support.",
-  applicationName: "PIERC IMS",
+  applicationName: "PIERC Incubation Management System",
   keywords: [
     "PIERC",
     "PIERC Portal",
