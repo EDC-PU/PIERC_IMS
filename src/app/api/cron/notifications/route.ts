@@ -401,8 +401,17 @@ async function inactivityNudges(ctx: RunContext) {
       .map(d => ({ id: d.id, uid: d.id, ...d.data() } as Doc))
       .filter(u => (u.role || 'user') === 'user' && u.email && u.createdAt <= ctx.now - afterMs && !u.automatedNotices?.nudge_noApplication && wantsEmail(u, 'applications'));
     if (candidates.length) {
-      const applicants = new Set((await db.collection('applications').select('userId').get()).docs.map(d => d.data().userId));
-      for (const u of candidates.filter(c => !applicants.has(c.uid))) {
+      const appDocs = (await db.collection('applications').select('userId', 'userEmail', 'data.teamMembers').get()).docs;
+      const applicantUids = new Set<string>();
+      const applicantEmails = new Set<string>();
+      for (const d of appDocs) {
+        const data = d.data();
+        if (data.userId) applicantUids.add(data.userId);
+        for (const email of founderEmails({ id: d.id, ...data })) {
+          applicantEmails.add(email.toLowerCase());
+        }
+      }
+      for (const u of candidates.filter(c => !applicantUids.has(c.uid) && !applicantEmails.has((c.email || '').trim().toLowerCase()))) {
         ctx.log.push({ job: 'inactivity', action: `registered, never applied: ${u.displayName || u.email}`, to: emailOn(ctx, KEY) ? [u.email] : [] });
         if (ctx.dryRun) continue;
         if (inAppOn(ctx, KEY)) {
