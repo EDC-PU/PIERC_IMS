@@ -156,6 +156,72 @@ export function getSubmissionEmailHtml(options: {
   });
 }
 
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Mentor Assigned / Changed — sent to the newly assigned mentor.
+ */
+export function getMentorAssignedEmailHtml(options: {
+  mentorName: string;
+  startupName: string;
+  programmeTitle: string;
+  founderName?: string;
+  founderEmail?: string;
+  founderContact?: string;
+  cohortName?: string;
+  currentStatus?: string;
+  assignedBy: string;
+  isReassignment: boolean;
+  note?: string;
+  viewLink: string;
+}): string {
+  const e = (v?: string) => escapeHtml(v || '');
+  const row = (label: string, value?: string) =>
+    value
+      ? `<tr>
+          <td style="padding: 6px 12px 6px 0; color: #64748b; font-size: 13px; white-space: nowrap; vertical-align: top;">${label}</td>
+          <td style="padding: 6px 0; color: #0f172a; font-size: 13px; font-weight: 600;">${value}</td>
+        </tr>`
+      : '';
+
+  return getEmailHtmlTemplate({
+    previewText: `You have been assigned as mentor for ${options.startupName}`,
+    headerTitle: options.isReassignment ? 'New Mentee Assigned to You' : 'Mentor Assignment',
+    bodyHtml: `
+      <p style="margin-top: 0; margin-bottom: 16px;">Dear ${e(options.mentorName)},</p>
+      <p style="margin-bottom: 16px; line-height: 1.6;">
+        You have been assigned as the mentor for the startup <strong>${e(options.startupName)}</strong>
+        under the <strong>${e(options.programmeTitle)}</strong> programme by ${e(options.assignedBy)}.
+        ${options.isReassignment ? 'This startup was previously mentored by another mentor and has now been handed over to you.' : ''}
+      </p>
+      <table border="0" cellpadding="0" cellspacing="0" style="margin: 8px 0 20px 0; width: 100%; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 16px;">
+        ${row('Startup', e(options.startupName))}
+        ${row('Programme', e(options.programmeTitle))}
+        ${row('Founder', e(options.founderName))}
+        ${row('Founder Email', options.founderEmail ? `<a href="mailto:${e(options.founderEmail)}" style="color: #d40924; text-decoration: none;">${e(options.founderEmail)}</a>` : '')}
+        ${row('Founder Contact', e(options.founderContact))}
+        ${row('Cohort', e(options.cohortName))}
+        ${row('Current Stage', e(options.currentStatus))}
+      </table>
+      <p style="margin-bottom: 8px; line-height: 1.6;">
+        Please review the startup's application, milestones and progress reports on the PIERC Portal and reach out to the founding team to set up your first mentoring session.
+      </p>
+    `,
+    alertType: options.note ? 'info' : undefined,
+    alertTitle: options.note ? 'Note from the PIERC team' : undefined,
+    alertContent: options.note ? e(options.note).replace(/\n/g, '<br/>') : undefined,
+    ctaText: 'View Startup on Portal',
+    ctaLink: options.viewLink,
+  });
+}
+
 /**
  * 2. Application Updated Confirmation Email Template
  */

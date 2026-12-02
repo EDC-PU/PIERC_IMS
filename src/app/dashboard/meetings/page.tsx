@@ -7,7 +7,7 @@ import { auth, db } from '@/lib/firebase';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { collection, onSnapshot, addDoc, updateDoc, doc, query, where } from 'firebase/firestore';
 import { Application, Meeting, UserProfile } from '@/types';
-import { triggerEmailNotification } from '@/lib/email-client';
+import { triggerEmailNotification, triggerPortalEvent } from '@/lib/email-client';
 import { getMeetingScheduledEmailHtml, getMeetingCancelledEmailHtml } from '@/lib/email-templates';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -61,6 +61,10 @@ import {
   ChevronDown,
   X
 } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
+import { compareValues, useTableSort, type SortDirection, type TableSort } from '@/lib/use-table-sort';
 import {
   Popover,
   PopoverContent,
@@ -89,7 +93,8 @@ export default function MeetingsPage() {
   const [sortBy, setSortBy] = useState('date-desc');
 
   // Filtered & Sorted Meetings
-  const filteredAndSortedMeetings = meetings
+  // Sorted further down (see filteredAndSortedMeetings), once evaluation data is in scope.
+  const filteredMeetings = meetings
     .filter(m => {
       const queryText = searchQuery.toLowerCase();
       const matchesSearch =
@@ -100,13 +105,6 @@ export default function MeetingsPage() {
 
       const matchesStatus = statusFilter === 'all' || m.status === statusFilter;
       return matchesSearch && matchesStatus;
-    })
-    .sort((a, b) => {
-      if (sortBy === 'date-desc') return b.startTime - a.startTime;
-      if (sortBy === 'date-asc') return a.startTime - b.startTime;
-      if (sortBy === 'title-asc') return a.title.localeCompare(b.title);
-      if (sortBy === 'title-desc') return b.title.localeCompare(a.title);
-      return 0;
     });
 
   // Form State
@@ -119,6 +117,15 @@ export default function MeetingsPage() {
   const [selectedEvaluators, setSelectedEvaluators] = useState<string[]>([]);
   const [evaluatorSearch, setEvaluatorSearch] = useState('');
   const [evaluations, setEvaluations] = useState<any>({});
+  // Reschedule dialog
+  const [rescheduleMeeting, setRescheduleMeeting] = useState<Meeting | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleMode, setRescheduleMode] = useState<'Online' | 'Offline'>('Offline');
+  const [rescheduleVenue, setRescheduleVenue] = useState('');
+  const [rescheduleLink, setRescheduleLink] = useState('');
+  const [rescheduleReason, setRescheduleReason] = useState('');
+  const [isRescheduling, setIsRescheduling] = useState(false);
   const [activePhase, setActivePhase] = useState('phase1');
 
   // Auto-generate Google Meet link via Google Meet API
@@ -212,10 +219,27 @@ export default function MeetingsPage() {
       });
     }
 
+    // Submitted evaluations → evaluations[appId][evaluatorId][Phase_X], used by the
+    // "Pending / Completed Evaluators" columns. Admins can read all evaluations.
+    let unsubscribeEvaluations: (() => void) | undefined;
+    if (isAdmin) {
+      unsubscribeEvaluations = onSnapshot(collection(db, 'evaluations'), (snapshot) => {
+        const map: Record<string, Record<string, Record<string, any>>> = {};
+        snapshot.docs.forEach(d => {
+          const ev = d.data() as any;
+          const phaseKey = String(ev.phase || '').replace(/ /g, '_');
+          if (!ev.applicationId || !ev.evaluatorId || !phaseKey) return;
+          ((map[ev.applicationId] ||= {})[ev.evaluatorId] ||= {})[phaseKey] = ev;
+        });
+        setEvaluations(map);
+      }, (error) => console.warn('Evaluations listener error:', error?.message));
+    }
+
     return () => {
       unsubscribeApps();
       unsubscribeMeetings();
       if (unsubscribeUsers) unsubscribeUsers();
+      if (unsubscribeEvaluations) unsubscribeEvaluations();
     };
   }, [currentUser]);
 
@@ -402,6 +426,9 @@ export default function MeetingsPage() {
               status: 'CONFIRMED',
               method: 'REQUEST',
               organizerName: 'Parul Innovation & Entrepreneurship Research Centre (PIERC)',
+              // Stable id so later reschedules/cancellations update this calendar entry
+              uid: `meeting-${newMeetingDoc.id}@pierc.org`,
+              sequence: 0,
               filename: `meeting-${startupName.toLowerCase().replace(/[^a-z0-9]/g, '-')}.ics`,
             },
           }).catch(err => console.error('Failed to send meeting scheduling email:', err));
@@ -449,6 +476,8 @@ export default function MeetingsPage() {
               status: 'CANCELLED',
               method: 'CANCEL',
               organizerName: 'Parul Innovation & Entrepreneurship Research Centre (PIERC)',
+              uid: `meeting-${meeting.id}@pierc.org`,
+              sequence: ((meeting as any).rescheduleCount || 0) + 1,
               filename: 'cancelled-meeting.ics',
             },
           }).catch(err => console.error('Failed to send meeting cancellation email:', err));
@@ -457,6 +486,57 @@ export default function MeetingsPage() {
     } catch (error) {
       console.error('Failed to update meeting status:', error);
       toast.error('Failed to update meeting status');
+    }
+  };
+
+  // Reschedule (admin) — moves the meeting, resets reminders, emails everyone a new invite
+  const openReschedule = (meeting: Meeting) => {
+    setRescheduleMeeting(meeting);
+    setRescheduleDate(format(meeting.startTime, 'yyyy-MM-dd'));
+    setRescheduleTime(format(meeting.startTime, 'HH:mm'));
+    setRescheduleMode(meeting.mode === 'Online' ? 'Online' : 'Offline');
+    setRescheduleVenue(meeting.mode === 'Online' ? venue : (meeting.location || venue));
+    setRescheduleLink(meeting.link || meetingLink);
+    setRescheduleReason('');
+  };
+
+  const handleRescheduleMeeting = async () => {
+    if (!rescheduleMeeting) return;
+    const [year, month, day] = rescheduleDate.split('-').map(Number);
+    const [hours, minutes] = rescheduleTime.split(':').map(Number);
+    const start = new Date(year, month - 1, day, hours, minutes).getTime();
+    if (isNaN(start)) return toast.error('Please choose a valid date and time.');
+    if (start < Date.now()) return toast.error('Cannot reschedule to a time in the past.');
+    if (rescheduleMode === 'Online' && !rescheduleLink.trim()) return toast.error('Please add the meeting link.');
+    if (rescheduleMode === 'Offline' && !rescheduleVenue.trim()) return toast.error('Please add the venue.');
+
+    const previousStartTime = rescheduleMeeting.startTime;
+    const duration = (rescheduleMeeting.endTime || previousStartTime + 60 * 60 * 1000) - previousStartTime;
+    setIsRescheduling(true);
+    try {
+      await updateDoc(doc(db, 'meetings', rescheduleMeeting.id), {
+        startTime: start,
+        endTime: start + duration,
+        mode: rescheduleMode,
+        location: rescheduleMode === 'Offline' ? rescheduleVenue.trim() : 'Online',
+        link: rescheduleMode === 'Online' ? rescheduleLink.trim() : '',
+        status: 'Scheduled',
+        rescheduleCount: ((rescheduleMeeting as any).rescheduleCount || 0) + 1,
+        rescheduleReason: rescheduleReason.trim() || null,
+        rescheduledAt: Date.now(),
+        rescheduledBy: currentUser?.uid || null,
+        // New time → reminders should go out again
+        remindersSent: {},
+      });
+      const result = await triggerPortalEvent({ event: 'meeting_rescheduled', meetingId: rescheduleMeeting.id, previousStartTime });
+      if (result.success) toast.success('Meeting rescheduled. Attendees have been notified.');
+      else toast.warning('Meeting rescheduled, but the notification emails could not be sent.');
+      setRescheduleMeeting(null);
+    } catch (error) {
+      console.error('Failed to reschedule meeting:', error);
+      toast.error('Failed to reschedule meeting.');
+    } finally {
+      setIsRescheduling(false);
     }
   };
 
@@ -510,6 +590,61 @@ export default function MeetingsPage() {
       { id: 'calendar', label: 'Calendar View' },
       { id: 'history', label: 'History' },
     ];
+
+  // Which evaluators have / haven't submitted for a meeting's phase.
+  const getMeetingEvaluatorStatus = (m: Meeting) => {
+    const phaseKey = m.title.toLowerCase().includes('phase 1') ? 'Phase_1' :
+      m.title.toLowerCase().includes('phase 2') ? 'Phase_2' : 'Final_Review';
+
+    const attendees = m.attendees || [];
+    // Filter for evaluators only (roles: admin, super_admin, mentor)
+    const evaluatorIds = attendees.filter(uid => {
+      const role = allUsers[uid]?.role;
+      return role === 'admin' || role === 'super_admin' || role === 'mentor';
+    });
+
+    // For Phase 1, check all evaluations submitted since no specific panelist was assigned
+    const completed = Object.keys(evaluations[m.applicationId] || {}).filter(uid =>
+      evaluations[m.applicationId]?.[uid]?.[phaseKey]
+    );
+    const pending = phaseKey === 'Phase_1'
+      ? []
+      : evaluatorIds.filter(uid =>
+        !evaluations[m.applicationId]?.[uid]?.[phaseKey]
+      );
+    return { phaseKey, pending, completed };
+  };
+
+  // Meeting history: one sort state ("<column>-<asc|desc>") drives the dropdown and the column headers.
+  type MeetingSortKey = 'date' | 'title' | 'applicant' | 'venue' | 'pending' | 'completed';
+  const meetingSortAccessors: Record<MeetingSortKey, (m: Meeting) => unknown> = {
+    date: (m) => m.startTime,
+    title: (m) => m.title,
+    applicant: (m) => applications.find(a => a.id === m.applicationId)?.data?.startupTitle,
+    venue: (m) => (m.mode === 'Online' ? `Online ${m.link || ''}` : m.location),
+    pending: (m) => new Set(getMeetingEvaluatorStatus(m).pending).size,
+    completed: (m) => getMeetingEvaluatorStatus(m).completed.length,
+  };
+  const [meetingSortColumn, meetingSortDirection] = sortBy.split('-') as [MeetingSortKey, SortDirection];
+  const filteredAndSortedMeetings = [...filteredMeetings].sort((a, b) => {
+    const get = meetingSortAccessors[meetingSortColumn] ?? meetingSortAccessors.date;
+    return compareValues(get(a), get(b), meetingSortDirection === 'asc' ? 'asc' : 'desc');
+  });
+  const meetingHeaderSort: TableSort<MeetingSortKey> = {
+    sortKey: meetingSortColumn,
+    sortDir: meetingSortDirection,
+    toggleSort: (key) => {
+      if (key !== meetingSortColumn) setSortBy(`${key}-asc`);
+      else setSortBy(`${key}-${meetingSortDirection === 'asc' ? 'desc' : 'asc'}`);
+    },
+  };
+
+  // Scheduling queue (current phase tab)
+  const { sorted: sortedCurrentList, sort: queueSort } = useTableSort(getCurrentList(), {
+    project: (app) => app.data?.startupTitle || app.programmeTitle,
+    applicant: (app) => app.userName,
+    date: (app) => app.submittedAt,
+  });
 
   if (loading) return (
     <div className="space-y-8 animate-in fade-in duration-500">
@@ -649,13 +784,13 @@ export default function MeetingsPage() {
                         <TableHeader className="bg-slate-50/30">
                           <TableRow className="border-slate-100">
                             <TableHead className="w-16 py-6"></TableHead>
-                            <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-400 py-6">Project Title</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-400 py-6">Applicant</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-400 py-6 text-right">Submission Date</TableHead>
+                            <SortableTableHead sort={queueSort} column="project" className="text-[10px] font-black uppercase tracking-widest text-slate-400 py-6">Project Title</SortableTableHead>
+                            <SortableTableHead sort={queueSort} column="applicant" className="text-[10px] font-black uppercase tracking-widest text-slate-400 py-6">Applicant</SortableTableHead>
+                            <SortableTableHead sort={queueSort} column="date" className="text-[10px] font-black uppercase tracking-widest text-slate-400 py-6 text-right">Submission Date</SortableTableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {getCurrentList().length === 0 ? (
+                          {sortedCurrentList.length === 0 ? (
                             <TableRow>
                               <TableCell colSpan={4} className="p-8">
                                 <RichEmptyState
@@ -668,7 +803,7 @@ export default function MeetingsPage() {
                               </TableCell>
                             </TableRow>
                           ) : (
-                            getCurrentList().map((app) => (
+                            sortedCurrentList.map((app) => (
                               <TableRow key={app.id} className={cn("border-slate-100 hover:bg-slate-50/50 cursor-pointer", selectedApps.includes(app.id) && "bg-primary/[0.02]")} onClick={() => toggleSelect(app.id)}>
                                 <TableCell className="py-6">
                                   <Checkbox checked={selectedApps.includes(app.id)} onCheckedChange={() => toggleSelect(app.id)} className="rounded-md h-5 w-5 border-slate-300" />
@@ -1042,6 +1177,14 @@ export default function MeetingsPage() {
                   <SelectItem value="date-asc">Date (Oldest)</SelectItem>
                   <SelectItem value="title-asc">Title (A-Z)</SelectItem>
                   <SelectItem value="title-desc">Title (Z-A)</SelectItem>
+                  <SelectItem value="applicant-asc">Applicant (A-Z)</SelectItem>
+                  <SelectItem value="applicant-desc">Applicant (Z-A)</SelectItem>
+                  <SelectItem value="venue-asc">Venue (A-Z)</SelectItem>
+                  <SelectItem value="venue-desc">Venue (Z-A)</SelectItem>
+                  <SelectItem value="pending-desc">Pending Evaluators (Most)</SelectItem>
+                  <SelectItem value="pending-asc">Pending Evaluators (Fewest)</SelectItem>
+                  <SelectItem value="completed-desc">Completed Evaluators (Most)</SelectItem>
+                  <SelectItem value="completed-asc">Completed Evaluators (Fewest)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1078,13 +1221,13 @@ export default function MeetingsPage() {
                 <Table>
                   <TableHeader className="bg-slate-50">
                     <TableRow className="border-slate-100">
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6 pl-8">Applicant</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Meeting Date & Time</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Venue / Mode</TableHead>
+                      <SortableTableHead sort={meetingHeaderSort} column="applicant" className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6 pl-8">Applicant</SortableTableHead>
+                      <SortableTableHead sort={meetingHeaderSort} column="date" className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Meeting Date & Time</SortableTableHead>
+                      <SortableTableHead sort={meetingHeaderSort} column="venue" className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Venue / Mode</SortableTableHead>
                       {currentUser?.role !== 'user' && (
                         <>
-                          <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Pending Evaluators</TableHead>
-                          <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Completed Evaluators</TableHead>
+                          <SortableTableHead sort={meetingHeaderSort} column="pending" className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Pending Evaluators</SortableTableHead>
+                          <SortableTableHead sort={meetingHeaderSort} column="completed" className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6">Completed Evaluators</SortableTableHead>
                         </>
                       )}
                       <TableHead className="text-[10px] font-black uppercase tracking-widest text-slate-500 py-6 text-right pr-8">Actions</TableHead>
@@ -1096,25 +1239,7 @@ export default function MeetingsPage() {
                     ) : (
                       filteredAndSortedMeetings.map(m => {
                         const app = applications.find(a => a.id === m.applicationId);
-                        const phaseKey = m.title.toLowerCase().includes('phase 1') ? 'Phase_1' :
-                          m.title.toLowerCase().includes('phase 2') ? 'Phase_2' : 'Final_Review';
-
-                        const attendees = m.attendees || [];
-                        // Filter for evaluators only (roles: admin, super_admin, mentor)
-                        const evaluatorIds = attendees.filter(uid => {
-                          const role = allUsers[uid]?.role;
-                          return role === 'admin' || role === 'super_admin' || role === 'mentor';
-                        });
-
-                        // For Phase 1, check all evaluations submitted since no specific panelist was assigned
-                        const completed = Object.keys(evaluations[m.applicationId] || {}).filter(uid =>
-                          evaluations[m.applicationId]?.[uid]?.[phaseKey]
-                        );
-                        const pending = phaseKey === 'Phase_1'
-                          ? []
-                          : evaluatorIds.filter(uid =>
-                            !evaluations[m.applicationId]?.[uid]?.[phaseKey]
-                          );
+                        const { phaseKey, pending, completed } = getMeetingEvaluatorStatus(m);
 
                         return (
                           <TableRow key={m.id} className="border-slate-100 hover:bg-slate-50/50 transition-colors">
@@ -1213,6 +1338,14 @@ export default function MeetingsPage() {
                                     <MoreVertical className="h-4 w-4" />
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end" className="rounded-2xl shadow-2xl border border-slate-100 p-2 bg-white min-w-[150px]">
+                                    {m.status !== 'Completed' && (
+                                      <DropdownMenuItem
+                                        className="rounded-xl p-3 cursor-pointer hover:bg-slate-50 text-slate-700 hover:text-primary font-bold text-xs outline-none"
+                                        onClick={() => openReschedule(m)}
+                                      >
+                                        Reschedule
+                                      </DropdownMenuItem>
+                                    )}
                                     <DropdownMenuItem
                                       className="rounded-xl p-3 cursor-pointer hover:bg-slate-50 text-slate-700 hover:text-primary font-bold text-xs outline-none"
                                       onClick={() => handleUpdateMeetingStatus(m, 'Absent')}
@@ -1250,6 +1383,72 @@ export default function MeetingsPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* Reschedule Meeting Dialog */}
+      <Dialog open={!!rescheduleMeeting} onOpenChange={(open) => { if (!open && !isRescheduling) setRescheduleMeeting(null); }}>
+        <DialogContent className="rounded-xl border-none shadow-2xl bg-white max-w-md w-full p-6">
+          <DialogHeader>
+            <DialogTitle className="text-2xl font-black text-slate-900">Reschedule Meeting</DialogTitle>
+            <DialogDescription className="text-slate-500 font-medium pt-2">
+              {rescheduleMeeting?.title}
+              {rescheduleMeeting && <> · currently {format(rescheduleMeeting.startTime, 'MMM dd, yyyy @ hh:mm a')}</>}.
+              {' '}All attendees and the founding team will get an updated calendar invite.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-4 space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">New Date</Label>
+                <Input type="date" value={rescheduleDate} min={format(new Date(), 'yyyy-MM-dd')} onChange={(e) => setRescheduleDate(e.target.value)} className="h-11 rounded-xl bg-slate-50 border-none" />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">New Time</Label>
+                <Input type="time" value={rescheduleTime} onChange={(e) => setRescheduleTime(e.target.value)} className="h-11 rounded-xl bg-slate-50 border-none" />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Mode</Label>
+              <div className="flex bg-slate-100 p-1 rounded-xl">
+                {(['Offline', 'Online'] as const).map(opt => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => setRescheduleMode(opt)}
+                    className={cn(
+                      'flex-1 py-2 rounded-lg text-xs font-black transition-all',
+                      rescheduleMode === opt ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+                    )}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {rescheduleMode === 'Offline' ? (
+              <div className="space-y-2">
+                <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Venue</Label>
+                <Input value={rescheduleVenue} onChange={(e) => setRescheduleVenue(e.target.value)} className="h-11 rounded-xl bg-slate-50 border-none" />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Meeting Link</Label>
+                <Input value={rescheduleLink} onChange={(e) => setRescheduleLink(e.target.value)} placeholder="https://meet.google.com/..." className="h-11 rounded-xl bg-slate-50 border-none" />
+              </div>
+            )}
+            <div className="space-y-2">
+              <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Reason (optional, included in the email)</Label>
+              <Textarea value={rescheduleReason} onChange={(e) => setRescheduleReason(e.target.value)} placeholder="e.g. Panel member unavailable" className="rounded-2xl min-h-[70px] bg-slate-50 border-none p-3" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" className="rounded-xl" disabled={isRescheduling} onClick={() => setRescheduleMeeting(null)}>Cancel</Button>
+            <Button className="rounded-xl font-bold" disabled={isRescheduling || !rescheduleDate || !rescheduleTime} onClick={handleRescheduleMeeting}>
+              {isRescheduling && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
+              Reschedule & Notify
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

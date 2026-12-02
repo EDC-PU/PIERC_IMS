@@ -43,6 +43,7 @@ import { useAuthStore } from '@/store/authStore';
 import { institutes } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import { programmeDefaults } from '@/lib/programmes';
+import NotificationSettingsPanel from '@/components/settings/NotificationSettingsPanel';
 import {
   User,
   Mail,
@@ -268,7 +269,9 @@ export default function SettingsPage() {
           options={[
             { id: 'profile', label: 'Profile' },
             { id: 'account', label: 'Account' },
-            ...(user?.role === 'super_admin' ? [{ id: 'programme', label: 'Programme Control' }] : []),
+            ...(user?.role === 'super_admin'
+              ? [{ id: 'programme', label: 'Programme Control' }, { id: 'notifications', label: 'Notifications' }]
+              : []),
           ]}
           activeId={activeTab}
           onChange={setActiveTab}
@@ -656,6 +659,12 @@ export default function SettingsPage() {
                 )}
               </CardContent>
             </Card>
+          </TabsContent>
+        )}
+
+        {user?.role === 'super_admin' && (
+          <TabsContent value="notifications" className="outline-none">
+            <NotificationSettingsPanel />
           </TabsContent>
         )}
       </Tabs>

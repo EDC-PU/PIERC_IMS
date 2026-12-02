@@ -17,6 +17,8 @@ export interface CalendarEventPayload {
   organizerName?: string;
   organizerEmail?: string;
   uid?: string;
+  /** Revision number. Bump it (with the same uid) so calendars update the existing event. */
+  sequence?: number;
   filename?: string;
 }
 
@@ -129,7 +131,7 @@ export function generateIcsCalendar(options: CalendarEventPayload): string {
   }
 
   rawLines.push(`STATUS:${status}`);
-  rawLines.push(`SEQUENCE:${status === 'CANCELLED' ? 1 : 0}`);
+  rawLines.push(`SEQUENCE:${options.sequence ?? (status === 'CANCELLED' ? 1 : 0)}`);
   rawLines.push('TRANSP:OPAQUE');
 
   if (organizerEmail) {

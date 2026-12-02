@@ -57,7 +57,7 @@ export function LivePulseBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold transition-all shadow-xs ${scheme.bg} ${className}`}
+      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border whitespace-nowrap shrink-0 text-xs font-bold transition-all shadow-xs ${scheme.bg} ${className}`}
     >
       <span className="relative flex h-2 w-2">
         {pulse && (

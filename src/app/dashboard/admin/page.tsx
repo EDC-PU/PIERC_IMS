@@ -26,6 +26,8 @@ import {
 } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { Shield, ShieldAlert, UserCog } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { useTableSort } from '@/lib/use-table-sort';
 
 export default function AdminSettingsPage() {
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -49,6 +51,13 @@ export default function AdminSettingsPage() {
       toast.error('Failed to update role');
     }
   };
+
+  const { sorted: sortedUsers, sort } = useTableSort(users, {
+    name: (u) => u.displayName,
+    email: (u) => u.email,
+    role: (u) => u.role,
+    joined: (u) => u.createdAt,
+  });
 
   const getRoleBadge = (role: string) => {
     switch (role) {
@@ -76,10 +85,10 @@ export default function AdminSettingsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>User</TableHead>
-                  <TableHead>Email</TableHead>
-                  <TableHead>Current Role</TableHead>
-                  <TableHead>Joined</TableHead>
+                  <SortableTableHead sort={sort} column="name">User</SortableTableHead>
+                  <SortableTableHead sort={sort} column="email">Email</SortableTableHead>
+                  <SortableTableHead sort={sort} column="role">Current Role</SortableTableHead>
+                  <SortableTableHead sort={sort} column="joined">Joined</SortableTableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -87,7 +96,7 @@ export default function AdminSettingsPage() {
                 {loading ? (
                   <TableRow><TableCell colSpan={5} className="text-center">Loading users...</TableCell></TableRow>
                 ) : (
-                  users.map((u) => (
+                  sortedUsers.map((u) => (
                     <TableRow key={u.uid}>
                       <TableCell>
                         <div className="flex items-center space-x-3">

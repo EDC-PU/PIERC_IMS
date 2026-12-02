@@ -28,8 +28,15 @@ export function AnimatedProgressRing({
   const clampedProgress = Math.min(Math.max(actualProgress, 0), 100);
   const strokeDashoffset = circumference - (clampedProgress / 100) * circumference;
 
+  // Scale the centre text with the ring so "100%" never overflows small rings.
+  const numberFontSize = Math.min(20, Math.round(size * 0.22));
+  const percentFontSize = Math.max(8, Math.round(numberFontSize * 0.55));
+  // Small rings have no room for the label inside, so render it underneath.
+  const labelInside = size >= 90;
+
   return (
-    <div className={`relative inline-flex items-center justify-center ${className}`}>
+    <div className={`inline-flex flex-col items-center shrink-0 ${className}`}>
+    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
       <svg
         height={size}
         width={size}
@@ -64,16 +71,25 @@ export function AnimatedProgressRing({
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="text-xl font-black text-slate-900 tracking-tight flex items-baseline">
+        <span
+          className="font-black text-slate-900 tracking-tight flex items-baseline leading-none"
+          style={{ fontSize: numberFontSize }}
+        >
           <AnimatedNumber value={clampedProgress} duration={1200} />
-          <span className="text-xs font-bold text-slate-500 ml-0.5">%</span>
+          <span className="font-bold text-slate-500 ml-px" style={{ fontSize: percentFontSize }}>%</span>
         </span>
-        {label && (
+        {label && labelInside && (
           <span className="text-[10px] uppercase tracking-wider font-extrabold text-slate-400 mt-0.5">
             {label}
           </span>
         )}
       </div>
+    </div>
+    {label && !labelInside && (
+      <span className="text-[9px] uppercase tracking-wider font-extrabold text-slate-400 mt-1 leading-none">
+        {label}
+      </span>
+    )}
     </div>
   );
 }

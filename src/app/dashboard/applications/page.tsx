@@ -19,6 +19,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { format } from 'date-fns';
 import { Eye, Clock, CheckCircle2, XCircle, Search, Rocket, Calendar, Download } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { useTableSort } from '@/lib/use-table-sort';
 import { Input } from '@/components/ui/input';
 import Link from 'next/link';
 import { exportToCSV } from '@/lib/export';
@@ -174,6 +176,16 @@ export default function ApplicationsPage() {
     return true;
   });
 
+  const { sorted: sortedApplications, sort } = useTableSort(filteredApplications, {
+    project: (app) => app.data?.startupTitle || app.programmeTitle,
+    name: (app) => app.userName,
+    email: (app) => app.userEmail,
+    phone: (app) => app.userContact,
+    institute: (app) => app.userInstitute,
+    timeline: (app) => app.submittedAt,
+    status: (app) => app.status,
+  });
+
   const totalSubmissions = applications.length;
   const underReviewCount = applications.filter(a => ['Submitted', 'Under Review', 'Phase 1 Evaluation', 'Phase 2 Evaluation', 'Funding Committee Review', 'Shortlisted'].includes(a.status)).length;
   const selectedOrIncubatedCount = applications.filter(a => ['Phase 1 Selected', 'Phase 2 Selected', 'Cohort Selected', 'Incubated', 'Funding Approved'].includes(a.status)).length;
@@ -200,7 +212,7 @@ export default function ApplicationsPage() {
       'submittedAt'
     ];
 
-    const dataToExport = filteredApplications.map(app => ({
+    const dataToExport = sortedApplications.map(app => ({
       ...app,
       submittedAt: app.submittedAt ? format(new Date(app.submittedAt), 'yyyy-MM-dd HH:mm:ss') : 'N/A'
     }));
@@ -412,18 +424,18 @@ export default function ApplicationsPage() {
             <Table>
               <TableHeader className="bg-slate-50/50">
                 <TableRow className="border-slate-100">
-                  <TableHead className="py-6 px-8 text-[10px] font-black tracking-widest text-slate-500">Innovation / Project</TableHead>
-                  <TableHead className="py-6 text-[10px] font-black tracking-widest text-slate-500">Name</TableHead>
-                  <TableHead className="py-6 text-[10px] font-black tracking-widest text-slate-500">Email</TableHead>
-                  <TableHead className="py-6 text-[10px] font-black tracking-widest text-slate-500">Phone</TableHead>
-                  <TableHead className="py-6 text-[10px] font-black tracking-widest text-slate-500">Institute</TableHead>
-                  <TableHead className="py-6 text-[10px] font-black tracking-widest text-slate-500">Timeline</TableHead>
-                  <TableHead className="py-6 text-[10px] font-black tracking-widest text-slate-500">Status</TableHead>
+                  <SortableTableHead sort={sort} column="project" className="py-6 px-8 text-[10px] font-black tracking-widest text-slate-500">Innovation / Project</SortableTableHead>
+                  <SortableTableHead sort={sort} column="name" className="py-6 text-[10px] font-black tracking-widest text-slate-500">Name</SortableTableHead>
+                  <SortableTableHead sort={sort} column="email" className="py-6 text-[10px] font-black tracking-widest text-slate-500">Email</SortableTableHead>
+                  <SortableTableHead sort={sort} column="phone" className="py-6 text-[10px] font-black tracking-widest text-slate-500">Phone</SortableTableHead>
+                  <SortableTableHead sort={sort} column="institute" className="py-6 text-[10px] font-black tracking-widest text-slate-500">Institute</SortableTableHead>
+                  <SortableTableHead sort={sort} column="timeline" className="py-6 text-[10px] font-black tracking-widest text-slate-500">Timeline</SortableTableHead>
+                  <SortableTableHead sort={sort} column="status" className="py-6 text-[10px] font-black tracking-widest text-slate-500">Status</SortableTableHead>
                   <TableHead className="py-6 text-right pr-8 text-[10px] font-black tracking-widest text-slate-500">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredApplications.map((app) => (
+                {sortedApplications.map((app) => (
                   <TableRow key={app.id} className="border-slate-50 hover:bg-slate-50/30 transition-all duration-300">
                     <TableCell className="py-6 px-8 max-w-[220px] md:max-w-[320px] whitespace-normal break-words">
                       <div className="flex items-center gap-4">

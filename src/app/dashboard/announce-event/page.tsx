@@ -49,6 +49,8 @@ import {
   CalendarDays,
   UserCheck
 } from 'lucide-react';
+import { SortableTableHead } from "@/components/ui/sortable-table-head";
+import { useTableSort } from "@/lib/use-table-sort";
 import { toast } from 'sonner';
 import { triggerEmailNotification } from '@/lib/email-client';
 import { getEmailHtmlTemplate } from '@/lib/email-templates';
@@ -574,6 +576,22 @@ export default function AnnounceEventPage() {
 
   const showCohortsChecklist = targetAudience.includes('cohort_leaders') || targetAudience.includes('cohort_participants');
 
+  const { sorted: sortedEvents, sort: eventSort } = useTableSort(events, {
+    title: (e) => e.title,
+    audience: (e) => (Array.isArray(e.targetAudience) ? e.targetAudience : [e.targetAudience]).join(", "),
+    datetime: (e) => `${e.date || ""} ${e.time || ""}`.trim(),
+    registrations: (e) => e.registeredUsers?.length || 0,
+    flyer: (e) => (e.flyerUrl ? 1 : 0),
+    status: (e) => e.status,
+  });
+  const { sorted: sortedParticipants, sort: participantSort } = useTableSort(registeredParticipants, {
+    name: (u) => u.displayName,
+    email: (u) => u.email,
+    category: (u) => u.category || "User",
+    contact: (u) => u.contactNumber || u.phoneNumber,
+    institute: (u) => u.institute,
+  });
+
   return (
     <RoleGuard allowedRoles={['admin', 'super_admin']} fallbackMessage="Only Admins and Managers can access this page.">
       <div className="space-y-6">
@@ -1035,17 +1053,17 @@ export default function AnnounceEventPage() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Event Details</TableHead>
-                          <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Target Group(s)</TableHead>
-                          <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Date & Time</TableHead>
-                          <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-center">Registrations</TableHead>
-                          <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-center">Flyer</TableHead>
-                          <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-center">Status</TableHead>
+                          <SortableTableHead sort={eventSort} column="title" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Event Details</SortableTableHead>
+                          <SortableTableHead sort={eventSort} column="audience" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Target Group(s)</SortableTableHead>
+                          <SortableTableHead sort={eventSort} column="datetime" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Date & Time</SortableTableHead>
+                          <SortableTableHead sort={eventSort} column="registrations" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-center">Registrations</SortableTableHead>
+                          <SortableTableHead sort={eventSort} column="flyer" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-center">Flyer</SortableTableHead>
+                          <SortableTableHead sort={eventSort} column="status" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-center">Status</SortableTableHead>
                           <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider text-right">Actions</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {events.map((event) => (
+                        {sortedEvents.map((event) => (
                           <TableRow key={event.id}>
                             <TableCell>
                               <div className="space-y-1">
@@ -1231,15 +1249,15 @@ export default function AnnounceEventPage() {
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">User</TableHead>
-                            <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Email</TableHead>
-                            <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Category</TableHead>
-                            <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Contact</TableHead>
-                            <TableHead className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Institute</TableHead>
+                            <SortableTableHead sort={participantSort} column="name" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">User</SortableTableHead>
+                            <SortableTableHead sort={participantSort} column="email" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Email</SortableTableHead>
+                            <SortableTableHead sort={participantSort} column="category" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Category</SortableTableHead>
+                            <SortableTableHead sort={participantSort} column="contact" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Contact</SortableTableHead>
+                            <SortableTableHead sort={participantSort} column="institute" className="font-bold uppercase text-[10px] text-slate-400 tracking-wider">Institute</SortableTableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {registeredParticipants.map((u) => (
+                          {sortedParticipants.map((u) => (
                             <TableRow key={u.uid}>
                               <TableCell className="font-black text-slate-900 text-xs whitespace-nowrap">{u.displayName}</TableCell>
                               <TableCell className="text-xs font-mono">{u.email}</TableCell>

@@ -107,6 +107,13 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Portal-wide settings (e.g. settings/notifications). Admins read; only super admins change.
+    // settings/notificationsStatus is written by the server (Admin SDK bypasses these rules).
+    match /settings/{settingId} {
+      allow read: if isAdmin();
+      allow write: if isSuperAdmin() && settingId != 'notificationsStatus';
+    }
+
     // Meetings Collection: Restricted to scheduled attendees and admins (Prevents data harvesting)
     match /meetings/{meetingId} {
       allow read: if isAuthenticated() && (

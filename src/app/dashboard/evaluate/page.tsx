@@ -6,6 +6,7 @@ import { useAuthStore } from '@/store/authStore';
 import { db } from '@/lib/firebase';
 import { collection, onSnapshot, doc, setDoc, updateDoc, addDoc } from 'firebase/firestore';
 import { Application, Meeting, UserProfile } from '@/types';
+import { triggerPortalEvent } from '@/lib/email-client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -55,6 +56,8 @@ import {
   Sparkles,
   Eye
 } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { useTableSort } from '@/lib/use-table-sort';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
@@ -195,24 +198,12 @@ export default function EvaluatePage() {
 
       await setDoc(doc(db, 'evaluations', evalDocId), evaluationData);
 
-      // Notify the Scheduler/Admin
-      const currentMeeting = meetings.find(m =>
-        m.applicationId === selectedApp.id &&
-        m.title.includes(phase)
-      );
-
-      const schedulerId = currentMeeting?.attendees?.[0];
-      if (schedulerId && schedulerId !== currentUser.uid) {
-        await addDoc(collection(db, 'notifications', schedulerId, 'items'), {
-          userId: schedulerId,
-          title: 'New Evaluation Recorded',
-          message: `${currentUser.displayName} has submitted the ${phase} review for ${selectedApp.data?.startupTitle || selectedApp.programmeTitle}.`,
-          type: 'success',
-          read: false,
-          timestamp: Date.now(),
-          link: `/dashboard/applications/${selectedApp.id}`
-        });
-      }
+      // Tell the scheduler, and alert admins once every evaluator on this phase has scored (server-side)
+      triggerPortalEvent({
+        event: 'evaluation_submitted',
+        applicationId: selectedApp.id,
+        phaseKey: phaseKey as 'Phase_1' | 'Phase_2' | 'Final_Review',
+      });
 
       toast.success('Evaluation submitted successfully');
 
@@ -285,6 +276,19 @@ export default function EvaluatePage() {
       ...app,
       evals: Object.values(evals)
     };
+  });
+
+  // One row per submitted evaluation, so the history table can be sorted by any column.
+  const evaluationRows = evaluatedApps.flatMap(app =>
+    app.evals.map((ev: any, idx: number) => ({ app, ev, idx }))
+  );
+  const { sorted: sortedEvaluationRows, sort: historySort } = useTableSort(evaluationRows, {
+    startup: (r) => r.app.data?.startupTitle || r.app.programmeTitle,
+    phase: (r) => r.ev.phase,
+    score: (r) => (r.ev.phase === 'Phase 1' ? null : Number(r.ev.marks)),
+    recommendation: (r) => r.ev.recommendation,
+    remarks: (r) => (r.ev.phase === 'Phase 1' ? null : r.ev.remarks),
+    date: (r) => r.ev.submittedAt,
   });
 
   const handleExportEvaluations = () => {
@@ -497,12 +501,12 @@ export default function EvaluatePage() {
                 <Table>
                   <TableHeader className="bg-slate-50/50">
                     <TableRow className="border-slate-100">
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-6 px-8">Startup / Project</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-6">Evaluation Phase</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-6">Score</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-6">Recommendation</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-6">Remarks</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-6 text-right px-8">Submission Date</TableHead>
+                      <SortableTableHead sort={historySort} column="startup" className="text-[10px] font-black uppercase tracking-widest py-6 px-8">Startup / Project</SortableTableHead>
+                      <SortableTableHead sort={historySort} column="phase" className="text-[10px] font-black uppercase tracking-widest py-6">Evaluation Phase</SortableTableHead>
+                      <SortableTableHead sort={historySort} column="score" className="text-[10px] font-black uppercase tracking-widest py-6">Score</SortableTableHead>
+                      <SortableTableHead sort={historySort} column="recommendation" className="text-[10px] font-black uppercase tracking-widest py-6">Recommendation</SortableTableHead>
+                      <SortableTableHead sort={historySort} column="remarks" className="text-[10px] font-black uppercase tracking-widest py-6">Remarks</SortableTableHead>
+                      <SortableTableHead sort={historySort} column="date" className="text-[10px] font-black uppercase tracking-widest py-6 text-right px-8">Submission Date</SortableTableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -513,8 +517,7 @@ export default function EvaluatePage() {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      evaluatedApps.map((app) => (
-                        app.evals.map((ev: any, idx) => (
+                      sortedEvaluationRows.map(({ app, ev, idx }) => (
                           <TableRow key={`${app.id}-${idx}`} className="border-slate-50 hover:bg-slate-50/30 transition-colors">
                             <TableCell className="py-6 px-8">
                               <p className="font-black text-slate-900">{app.data?.startupTitle || app.programmeTitle}</p>
@@ -562,7 +565,6 @@ export default function EvaluatePage() {
                               {format(ev.submittedAt, 'MMM dd, yyyy')}
                             </TableCell>
                           </TableRow>
-                        ))
                       ))
                     )}
                   </TableBody>

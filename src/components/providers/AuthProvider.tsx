@@ -58,6 +58,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
               updateDoc(userDocRef, patchUpdates).catch(console.error);
             }
 
+            // Track activity for inactivity reminders (at most every 6 hours)
+            const lastLoginAt = (profile as any).lastLoginAt as number | undefined;
+            if (!lastLoginAt || Date.now() - lastLoginAt > 6 * 60 * 60 * 1000) {
+              updateDoc(userDocRef, { lastLoginAt: Date.now() }).catch(() => {});
+            }
+
             // Check for active impersonation session if user is super_admin
             if (updatedProfile.role === 'super_admin' && typeof window !== 'undefined') {
               try {

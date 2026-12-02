@@ -51,6 +51,8 @@ import {
   UserCog,
   Download
 } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { compareValues, type SortDirection, type TableSort } from '@/lib/use-table-sort';
 import { toast } from 'sonner';
 import { UserProfile, UserRole } from '@/types';
 import { exportToCSV } from '@/lib/export';
@@ -109,6 +111,25 @@ export default function ManageUsersPage() {
     );
   }
 
+  // One sort state ("<column>-<asc|desc>") drives both the dropdown and the column headers.
+  type UserSortKey = 'name' | 'email' | 'institute' | 'role' | 'date';
+  const userSortAccessors: Record<UserSortKey, (u: UserProfile) => unknown> = {
+    name: (u) => u.displayName,
+    email: (u) => u.email,
+    institute: (u) => u.institute || 'External',
+    role: (u) => u.role,
+    date: (u) => u.createdAt,
+  };
+  const [sortColumn, sortDirection] = sortBy.split('-') as [UserSortKey, SortDirection];
+  const headerSort: TableSort<UserSortKey> = {
+    sortKey: sortColumn,
+    sortDir: sortDirection,
+    toggleSort: (key) => {
+      if (key !== sortColumn) setSortBy(`${key}-asc`);
+      else setSortBy(`${key}-${sortDirection === 'asc' ? 'desc' : 'asc'}`);
+    },
+  };
+
   const filteredUsers = users.filter(u => {
     const name = u.displayName || '';
     const email = u.email || '';
@@ -117,12 +138,8 @@ export default function ManageUsersPage() {
     const matchesRole = roleFilter === 'all' || u.role === roleFilter;
     return matchesSearch && matchesRole;
   }).sort((a, b) => {
-    if (sortBy === 'name-asc') return (a.displayName || '').localeCompare(b.displayName || '');
-    if (sortBy === 'name-desc') return (b.displayName || '').localeCompare(a.displayName || '');
-    if (sortBy === 'email-asc') return (a.email || '').localeCompare(b.email || '');
-    if (sortBy === 'role-asc') return (a.role || '').localeCompare(b.role || '');
-    if (sortBy === 'date-desc') return (b.createdAt || 0) - (a.createdAt || 0);
-    return 0;
+    const get = userSortAccessors[sortColumn] ?? userSortAccessors.name;
+    return compareValues(get(a), get(b), sortDirection === 'desc' ? 'desc' : 'asc');
   });
 
   const handleExportUsers = () => {
@@ -219,8 +236,13 @@ export default function ManageUsersPage() {
                 <SelectItem value="name-asc">Sort by: Name (A-Z)</SelectItem>
                 <SelectItem value="name-desc">Sort by: Name (Z-A)</SelectItem>
                 <SelectItem value="email-asc">Sort by: Email (A-Z)</SelectItem>
-                <SelectItem value="role-asc">Sort by: Role</SelectItem>
-                <SelectItem value="date-desc">Sort by: Joined Date</SelectItem>
+                <SelectItem value="email-desc">Sort by: Email (Z-A)</SelectItem>
+                <SelectItem value="institute-asc">Sort by: Institute (A-Z)</SelectItem>
+                <SelectItem value="institute-desc">Sort by: Institute (Z-A)</SelectItem>
+                <SelectItem value="role-asc">Sort by: Role (A-Z)</SelectItem>
+                <SelectItem value="role-desc">Sort by: Role (Z-A)</SelectItem>
+                <SelectItem value="date-desc">Sort by: Joined (Newest)</SelectItem>
+                <SelectItem value="date-asc">Sort by: Joined (Oldest)</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -233,10 +255,10 @@ export default function ManageUsersPage() {
             <Table>
               <TableHeader className="bg-slate-50/50">
                 <TableRow className="hover:bg-transparent border-slate-100">
-                  <TableHead className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">User Profile</TableHead>
-                  <TableHead className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">Contact & ID</TableHead>
-                  <TableHead className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">Institute</TableHead>
-                  <TableHead className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">Role</TableHead>
+                  <SortableTableHead sort={headerSort} column="name" className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">User Profile</SortableTableHead>
+                  <SortableTableHead sort={headerSort} column="email" className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">Contact & ID</SortableTableHead>
+                  <SortableTableHead sort={headerSort} column="institute" className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">Institute</SortableTableHead>
+                  <SortableTableHead sort={headerSort} column="role" className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400">Role</SortableTableHead>
                   <TableHead className="py-5 font-black uppercase tracking-widest text-[10px] text-slate-400 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>

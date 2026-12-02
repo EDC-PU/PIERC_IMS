@@ -30,6 +30,8 @@ import {
   Briefcase,
   Download
 } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { compareValues, type SortDirection, type TableSort } from '@/lib/use-table-sort';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { exportToCSV } from '@/lib/export';
@@ -64,24 +66,27 @@ export default function StartupsDirectory() {
     return matchesSearch && matchesSector;
   });
 
+  // One sort state ("<column>-<asc|desc>") drives the dropdown, the grid and the list headers.
+  type StartupSortKey = 'name' | 'sector' | 'stage' | 'status';
+  const startupSortAccessors: Record<StartupSortKey, (s: Application) => unknown> = {
+    name: (s) => s.data?.startupTitle || s.programmeTitle,
+    sector: (s) => s.data?.sector || 'Other',
+    stage: (s) => s.data?.currentStage,
+    status: (s) => s.status,
+  };
+  const [sortColumn, sortDirection] = sortBy.split('-') as [StartupSortKey, SortDirection];
   const sortedStartups = [...filteredStartups].sort((a, b) => {
-    const nameA = (a.data?.startupTitle || a.programmeTitle).toLowerCase();
-    const nameB = (b.data?.startupTitle || b.programmeTitle).toLowerCase();
-    if (sortBy === 'name-asc') return nameA.localeCompare(nameB);
-    if (sortBy === 'name-desc') return nameB.localeCompare(nameA);
-    
-    const sectorA = (a.data?.sector || 'Other').toLowerCase();
-    const sectorB = (b.data?.sector || 'Other').toLowerCase();
-    if (sortBy === 'sector-asc') return sectorA.localeCompare(sectorB);
-    if (sortBy === 'sector-desc') return sectorB.localeCompare(sectorA);
-
-    const statusA = (a.status || '').toLowerCase();
-    const statusB = (b.status || '').toLowerCase();
-    if (sortBy === 'status-asc') return statusA.localeCompare(statusB);
-    if (sortBy === 'status-desc') return statusB.localeCompare(statusA);
-
-    return 0;
+    const get = startupSortAccessors[sortColumn] ?? startupSortAccessors.name;
+    return compareValues(get(a), get(b), sortDirection === 'desc' ? 'desc' : 'asc');
   });
+  const headerSort: TableSort<StartupSortKey> = {
+    sortKey: sortColumn,
+    sortDir: sortDirection,
+    toggleSort: (key) => {
+      if (key !== sortColumn) setSortBy(`${key}-asc`);
+      else setSortBy(`${key}-${sortDirection === 'asc' ? 'desc' : 'asc'}`);
+    },
+  };
 
   const handleExportStartups = () => {
     const headers = [
@@ -205,6 +210,8 @@ export default function StartupsDirectory() {
                 <SelectItem value="name-desc">Sort by: Name (Z-A)</SelectItem>
                 <SelectItem value="sector-asc">Sort by: Sector (A-Z)</SelectItem>
                 <SelectItem value="sector-desc">Sort by: Sector (Z-A)</SelectItem>
+                <SelectItem value="stage-asc">Sort by: Stage (A-Z)</SelectItem>
+                <SelectItem value="stage-desc">Sort by: Stage (Z-A)</SelectItem>
                 <SelectItem value="status-asc">Sort by: Status (A-Z)</SelectItem>
                 <SelectItem value="status-desc">Sort by: Status (Z-A)</SelectItem>
               </SelectContent>
@@ -284,10 +291,10 @@ export default function StartupsDirectory() {
             <table className="w-full">
               <thead className="bg-slate-50/50 border-b">
                 <tr>
-                  <th className="text-left px-8 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Startup / Founder</th>
-                  <th className="text-left px-6 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Sector</th>
-                  <th className="text-left px-6 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Current Stage</th>
-                  <th className="text-left px-6 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Status</th>
+                  <SortableTableHead plain sort={headerSort} column="name" className="text-left px-8 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Startup / Founder</SortableTableHead>
+                  <SortableTableHead plain sort={headerSort} column="sector" className="text-left px-6 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Sector</SortableTableHead>
+                  <SortableTableHead plain sort={headerSort} column="stage" className="text-left px-6 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Current Stage</SortableTableHead>
+                  <SortableTableHead plain sort={headerSort} column="status" className="text-left px-6 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Status</SortableTableHead>
                   <th className="text-right px-8 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400">Action</th>
                 </tr>
               </thead>

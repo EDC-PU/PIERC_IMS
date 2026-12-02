@@ -7,8 +7,9 @@ import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage
 import { db, storage } from '@/lib/firebase';
 import { Application, UserProfile, Cohort, GrantTransaction } from '@/types';
 import { useAuthStore } from '@/store/authStore';
-import { triggerEmailNotification } from '@/lib/email-client';
-import { getStatusUpdateEmailHtml, getApplicationUpdatedEmailHtml, getApplicationRemovedEmailHtml, getEmailHtmlTemplate } from '@/lib/email-templates';
+import { triggerEmailNotification, triggerPortalEvent } from '@/lib/email-client';
+import { SETTINGS_DOC, boolParam, channelOn, resolveNotificationSettings } from '@/lib/notification-settings';
+import { getStatusUpdateEmailHtml, getApplicationUpdatedEmailHtml, getApplicationRemovedEmailHtml, getEmailHtmlTemplate, getMentorAssignedEmailHtml, escapeHtml } from '@/lib/email-templates';
 import {
   Select,
   SelectContent,
@@ -37,6 +38,7 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  UserCog,
   FileText,
   Calendar,
   MessageCircle,
@@ -72,6 +74,10 @@ import {
   AlertCircle,
   XCircle
 } from 'lucide-react';
+import { SortableTableHead } from '@/components/ui/sortable-table-head';
+import { compareValues, type SortDirection, type TableSort } from '@/lib/use-table-sort';
+
+type TxSortKey = 'vendor' | 'phase' | 'amount' | 'status';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -161,6 +167,11 @@ export default function ApplicationDetailsPage() {
   const [mentors, setMentors] = useState<UserProfile[]>([]);
   const [usersMap, setUsersMap] = useState<Record<string, UserProfile>>({});
   const [showCohortDialog, setShowCohortDialog] = useState(false);
+  // Change mentor (admin / super admin)
+  const [showChangeMentorDialog, setShowChangeMentorDialog] = useState(false);
+  const [changeMentorId, setChangeMentorId] = useState('');
+  const [changeMentorNote, setChangeMentorNote] = useState('');
+  const [isChangingMentor, setIsChangingMentor] = useState(false);
   const [cohortMentorId, setCohortMentorId] = useState('');
   const [cohorts, setCohorts] = useState<any[]>([]);
   const [selectedCohortId, setSelectedCohortId] = useState('');
@@ -215,6 +226,8 @@ export default function ApplicationDetailsPage() {
   const [txUploading, setTxUploading] = useState(false);
   const [txSearchQuery, setTxSearchQuery] = useState('');
   const [txStatusFilter, setTxStatusFilter] = useState('all');
+  const [txSortKey, setTxSortKey] = useState<TxSortKey | null>(null);
+  const [txSortDir, setTxSortDir] = useState<SortDirection>('asc');
 
   // Onboarding upload state
   const [uploadingDocKey, setUploadingDocKey] = useState<string | null>(null);
@@ -298,27 +311,8 @@ export default function ApplicationDetailsPage() {
         'documents.phase2PPT': downloadURL,
       });
 
-      // Notify Administrators (via Programme Manager if assigned)
-      try {
-        const progSnap = await getDoc(doc(db, 'programmes', application.programmeId));
-
-        if (progSnap.exists()) {
-          const managerId = progSnap.data().managerId;
-          if (managerId) {
-            await addDoc(collection(db, 'notifications', managerId, 'items'), {
-              userId: managerId,
-              title: 'Phase 2 PPT Submitted',
-              message: `${application.userName} has submitted the Phase 2 Presentation for ${application.data?.startupTitle || application.programmeTitle}.`,
-              type: 'info',
-              read: false,
-              timestamp: Date.now(),
-              link: `/dashboard/applications/${id}`
-            });
-          }
-        }
-      } catch (notifError) {
-        console.warn("Could not notify manager directly. Admin can still view PPT in application details.");
-      }
+      // Notify the programme manager, mentor and admins (resolved server-side)
+      sendMailNotification('deck', `${application.userName} has submitted the Phase 2 Presentation for ${application.data?.startupTitle || application.programmeTitle}.`);
 
       toast.success('Phase 2 PPT uploaded successfully');
       setPhase2PPT(null);
@@ -528,90 +522,24 @@ export default function ApplicationDetailsPage() {
     }
   };
 
-  const getAdminAndMentorEmails = async (): Promise<string[]> => {
-    const emails: string[] = [];
-    try {
-      const usersCol = collection(db, 'users');
-      const usersSnap = await getDocs(usersCol);
-      usersSnap.docs.forEach(docSnap => {
-        const u = docSnap.data();
-        if ((u.role === 'admin' || u.role === 'super_admin') && u.email) {
-          emails.push(u.email.trim());
-        }
-      });
-
-      if (application?.mentorEmail) {
-        emails.push(application.mentorEmail.trim());
-      } else if (application?.mentorId) {
-        const mentorSnap = await getDoc(doc(db, 'users', application.mentorId));
-        if (mentorSnap.exists() && mentorSnap.data().email) {
-          emails.push(mentorSnap.data().email.trim());
-        }
-      }
-    } catch (err) {
-      console.warn('Failed to retrieve admin/mentor emails:', err);
-    }
-    return Array.from(new Set(emails.map(e => e.toLowerCase()))).filter(Boolean);
-  };
-
-  const sendMailNotification = async (type: 'report' | 'milestone' | 'profile', detail: string) => {
-    try {
-      const recipientEmails = await getAdminAndMentorEmails();
-      if (recipientEmails.length === 0) return;
-
-      const startupName = application?.data?.startupName || application?.data?.startupTitle || 'Incubated Startup';
-      const subject = type === 'report'
-        ? `[Monthly Report Submitted] ${startupName}`
-        : type === 'profile'
-          ? `[Startup Profile Update] ${startupName}`
-          : `[Milestone Update] ${startupName}`;
-
-      const bodyHtml = type === 'report'
-        ? `
-          <h3 style="color: #0f172a; margin-top: 0; margin-bottom: 12px; font-size: 16px; font-weight: 800;">Monthly progress report submitted</h3>
-          <p style="color: #475569; font-size: 14px; line-height: 1.6; margin-bottom: 16px;">
-            Startup <strong>${startupName}</strong> has submitted their progress report for <strong>${activeReportMonth}</strong>.
-          </p>
-          <div style="background-color: #f8fafc; border-radius: 8px; padding: 16px; border: 1px solid #e2e8f0; margin-bottom: 16px;">
-            <p style="margin: 0 0 8px 0; font-size: 14px; color: #475569;"><strong>Progress Summary:</strong> ${reportProgress.substring(0, 150)}...</p>
-            <p style="margin: 0; font-size: 14px; color: #475569;"><strong>Market Validation Update:</strong> ${reportMarketVal.substring(0, 150)}...</p>
-          </div>
-        `
-        : type === 'profile'
-          ? `
-          <h3 style="color: #0f172a; margin-top: 0; margin-bottom: 12px; font-size: 16px; font-weight: 800;">Startup profile updated</h3>
-          <p style="color: #475569; font-size: 14px; line-height: 1.6; margin-bottom: 16px;">
-            Startup <strong>${startupName}</strong> has updated their ERP details (DPIIT registration, sector, or incorporation certificate).
-          </p>
-          <div style="background-color: #f8fafc; border-radius: 8px; padding: 16px; border: 1px solid #e2e8f0; margin-bottom: 16px;">
-            <p style="margin: 0; font-size: 14px; color: #475569;"><strong>Details:</strong> ${detail}</p>
-          </div>
-        `
-          : `
-          <h3 style="color: #0f172a; margin-top: 0; margin-bottom: 12px; font-size: 16px; font-weight: 800;">Milestone Roadmap Updated</h3>
-          <p style="color: #475569; font-size: 14px; line-height: 1.6; margin-bottom: 16px;">
-            A milestone status was updated or created for <strong>${startupName}</strong>.
-          </p>
-          <div style="background-color: #f8fafc; border-radius: 8px; padding: 16px; border: 1px solid #e2e8f0; margin-bottom: 16px;">
-            <p style="margin: 0; font-size: 14px; color: #475569;"><strong>Details:</strong> ${detail}</p>
-          </div>
-        `;
-
-      const emailHtml = getEmailHtmlTemplate({
-        headerTitle: type === 'report' ? 'Monthly Report Activity' : type === 'profile' ? 'Profile Update Activity' : 'Milestone Update Activity',
-        bodyHtml,
-        ctaText: 'View Startup Profile',
-        ctaLink: `https://pierc-portal-9bd82.web.app/dashboard/applications/${id}`
-      });
-
-      await triggerEmailNotification({
-        to: recipientEmails,
-        subject,
-        html: emailHtml
-      });
-    } catch (error) {
-      console.error('Failed to dispatch notification email:', error);
-    }
+  // Mentee activity → assigned mentor + admins. Sent from the server, because
+  // founders can't look up admin/mentor emails from the browser.
+  const sendMailNotification = (type: 'report' | 'milestone' | 'milestone_completed' | 'profile' | 'deck', detail: string) => {
+    if (!id) return;
+    const kind = ({
+      report: 'report_submitted',
+      milestone: 'milestone_updated',
+      milestone_completed: 'milestone_completed',
+      profile: 'profile_updated',
+      deck: 'deck_uploaded',
+    } as const)[type];
+    triggerPortalEvent({
+      event: 'mentee_activity',
+      applicationId: id,
+      kind,
+      detail,
+      reportMonth: type === 'report' ? activeReportMonth : undefined,
+    });
   };
 
   const handleSaveIncubatedDetails = async () => {
@@ -759,7 +687,7 @@ export default function ApplicationDetailsPage() {
       });
 
       toast.success('Milestone marked as completed!');
-      sendMailNotification('milestone', `Completed milestone "${completingMilestone.title}". Details: ${completionDetails.trim()}`);
+      sendMailNotification('milestone_completed', `Completed milestone "${completingMilestone.title}". Details: ${completionDetails.trim()}`);
 
       setCompletingMilestone(null);
       setCompletionDetails('');
@@ -1014,6 +942,152 @@ export default function ApplicationDetailsPage() {
     }
   };
 
+  const handleChangeMentor = async () => {
+    if (!id || !user || !application) return;
+    if (user.role !== 'admin' && user.role !== 'super_admin') {
+      toast.error('Only admins can change the mentor.');
+      return;
+    }
+    const newMentor = mentors.find(m => m.uid === changeMentorId || (m as any).id === changeMentorId);
+    if (!newMentor) {
+      toast.error('Please select a mentor.');
+      return;
+    }
+    const newMentorId = newMentor.uid || (newMentor as any).id;
+    if (newMentorId === application.mentorId) {
+      toast.info(`${newMentor.displayName} is already the assigned mentor.`);
+      return;
+    }
+
+    setIsChangingMentor(true);
+    const previousMentorId = application.mentorId;
+    const previousMentorName = application.mentorName;
+    const newMentorName = newMentor.displayName || newMentor.email;
+    const newMentorEmail = newMentor.email || '';
+    const newMentorContact = newMentor.contactNumber || newMentor.phoneNumber || 'N/A';
+    const startupName = application.data?.startupName || application.data?.startupTitle || application.programmeTitle;
+    const note = changeMentorNote.trim();
+    const link = `/dashboard/applications/${id}`;
+
+    try {
+      const remark = previousMentorName
+        ? `Mentor changed from ${previousMentorName} to ${newMentorName} by ${user.displayName}`
+        : `Mentor ${newMentorName} assigned by ${user.displayName}`;
+
+      await updateDoc(doc(db, 'applications', id), {
+        mentorId: newMentorId,
+        mentorName: newMentorName,
+        mentorEmail: newMentorEmail,
+        mentorContact: newMentorContact,
+        updatedAt: Date.now(),
+        timeline: [
+          ...(application.timeline || []),
+          { status: application.status, timestamp: Date.now(), remarks: note ? `${remark}. Note: ${note}` : remark },
+        ],
+      });
+
+      // Respect Settings → Notifications (falls back to defaults if unreadable)
+      const notifSettings = await getDoc(doc(db, SETTINGS_DOC.collection, SETTINGS_DOC.id))
+        .then(s => resolveNotificationSettings(s.exists() ? (s.data() as any) : null))
+        .catch(() => resolveNotificationSettings(null));
+      const inAppOn = channelOn(notifSettings, 'mentor_changed', 'inApp');
+      const emailOn = channelOn(notifSettings, 'mentor_changed', 'email');
+      const emailMentor = emailOn && boolParam(notifSettings, 'mentor_changed', 'emailMentor');
+      const emailFounders = emailOn && boolParam(notifSettings, 'mentor_changed', 'emailFounders');
+
+      // In-app notifications (best effort; the mentor change itself has already been saved)
+      const notify = (uid: string, title: string, message: string) =>
+        addDoc(collection(db, 'notifications', uid, 'items'), {
+          userId: uid, title, message, type: 'info', read: false, timestamp: Date.now(), link,
+        }).catch(err => console.warn('Mentor change notification failed:', err));
+
+      if (inAppOn) {
+        await Promise.all([
+          notify(newMentorId, 'New Startup Assigned', `You have been assigned as mentor for ${startupName}.`),
+          notify(application.userId, 'Mentor Updated', `${newMentorName} is now the mentor for ${startupName}.`),
+          previousMentorId && previousMentorId !== newMentorId
+            ? notify(previousMentorId, 'Mentor Reassigned', `${startupName} has been reassigned to another mentor.`)
+            : Promise.resolve(),
+        ]);
+      }
+
+      // Email the new mentor
+      if (!emailMentor) {
+        toast.success(`Mentor changed to ${newMentorName}.`);
+      } else if (newMentorEmail) {
+        const result = await triggerEmailNotification({
+          to: newMentorEmail,
+          subject: `🤝 You've been assigned as mentor for ${startupName}`,
+          html: getMentorAssignedEmailHtml({
+            mentorName: newMentorName,
+            startupName,
+            programmeTitle: application.programmeTitle,
+            founderName: application.userName,
+            founderEmail: application.userEmail,
+            founderContact: application.userContact,
+            cohortName: application.cohortName,
+            currentStatus: application.status,
+            assignedBy: user.displayName || 'the PIERC team',
+            isReassignment: !!previousMentorId,
+            note: note || undefined,
+            viewLink: `${window.location.origin}${link}`,
+          }),
+        });
+        if (result.success) {
+          toast.success(`Mentor changed to ${newMentorName}. Notification email sent.`);
+        } else {
+          toast.warning(`Mentor changed to ${newMentorName}, but the email could not be sent.`);
+        }
+      } else {
+        toast.warning(`Mentor changed to ${newMentorName}, but they have no email address on file.`);
+      }
+
+      // Email the founding team about their new mentor
+      const founderRecipients = Array.from(new Set(
+        [application.userEmail, ...(application.data?.teamMembers || []).map((m: any) => m?.email)]
+          .filter(Boolean)
+          .map((e: string) => e.trim().toLowerCase())
+      ));
+      if (emailFounders && founderRecipients.length > 0) {
+        const esc = escapeHtml;
+        triggerEmailNotification({
+          to: founderRecipients,
+          subject: `🤝 Your mentor for ${startupName} has ${previousMentorId ? 'changed' : 'been assigned'}`,
+          html: getEmailHtmlTemplate({
+            headerTitle: previousMentorId ? 'Your Mentor Has Changed' : 'Mentor Assigned',
+            bodyHtml: `
+              <p style="margin-top: 0; margin-bottom: 16px;">Dear Founders,</p>
+              <p style="margin-bottom: 16px; line-height: 1.6;">
+                ${previousMentorId
+                  ? `The PIERC team has assigned a new mentor to <strong>${esc(startupName)}</strong>. <strong>${esc(newMentorName)}</strong> will be supporting you from now on${previousMentorName ? `, taking over from ${esc(previousMentorName)}` : ''}.`
+                  : `<strong>${esc(newMentorName)}</strong> has been assigned as the mentor for <strong>${esc(startupName)}</strong>.`}
+              </p>
+              <table border="0" cellpadding="0" cellspacing="0" style="margin: 8px 0 20px 0; width: 100%; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 16px;">
+                <tr><td style="padding: 6px 12px 6px 0; color: #64748b; font-size: 13px;">Mentor</td><td style="padding: 6px 0; font-size: 13px; font-weight: 600;">${esc(newMentorName)}</td></tr>
+                ${newMentorEmail ? `<tr><td style="padding: 6px 12px 6px 0; color: #64748b; font-size: 13px;">Email</td><td style="padding: 6px 0; font-size: 13px; font-weight: 600;"><a href="mailto:${esc(newMentorEmail)}" style="color: #d40924; text-decoration: none;">${esc(newMentorEmail)}</a></td></tr>` : ''}
+                ${newMentorContact && newMentorContact !== 'N/A' ? `<tr><td style="padding: 6px 12px 6px 0; color: #64748b; font-size: 13px;">Contact</td><td style="padding: 6px 0; font-size: 13px; font-weight: 600;">${esc(newMentorContact)}</td></tr>` : ''}
+              </table>
+              <p style="margin-bottom: 8px; line-height: 1.6;">
+                Your mentor will reach out to set up your first session. You can also message them directly from the portal.
+              </p>
+            `,
+            ctaText: 'Message Your Mentor',
+            ctaLink: `${window.location.origin}/dashboard/messages?userId=${newMentorId}`,
+          }),
+        }).catch(err => console.error('Failed to email founders about mentor change:', err));
+      }
+
+      setShowChangeMentorDialog(false);
+      setChangeMentorId('');
+      setChangeMentorNote('');
+    } catch (error) {
+      console.error('Failed to change mentor:', error);
+      toast.error('Failed to change mentor. Please try again.');
+    } finally {
+      setIsChangingMentor(false);
+    }
+  };
+
   const handleUpdateIdea = async () => {
     if (!id || !user || !application) return;
     setIsUpdating(true);
@@ -1247,6 +1321,8 @@ export default function ApplicationDetailsPage() {
       updates.timeline = newTimeline;
 
       await updateDoc(doc(db, 'applications', id), updates);
+      // Tell admins it's back in their queue (and confirm to the team)
+      triggerPortalEvent({ event: 'revision_submitted', applicationId: id });
       toast.success('Revision submitted successfully! Your application is back in the review queue.');
     } catch (error) {
       toast.error('Failed to submit revision');
@@ -1395,6 +1471,10 @@ export default function ApplicationDetailsPage() {
         timestamp: Date.now()
       });
 
+      if (key === 'pitchDeckPPT') {
+        sendMailNotification('deck', `${application.userName} uploaded the incubation pitch deck for ${application.data?.startupTitle || application.programmeTitle}.`);
+      }
+
       toast.success('Document uploaded successfully!');
     } catch (error) {
       console.error("Error uploading onboarding document: ", error);
@@ -1521,6 +1601,30 @@ export default function ApplicationDetailsPage() {
 
     return matchesSearch && matchesStatus;
   });
+
+  const txSortAccessors: Record<TxSortKey, (t: GrantTransaction) => unknown> = {
+    vendor: (t) => t.vendorName,
+    phase: (t) => t.phaseName,
+    amount: (t) => Number(t.amount),
+    status: (t) => t.status,
+  };
+  const sortedTransactions = txSortKey
+    ? filteredTransactions
+        .map((t, i) => ({ t, i }))
+        .sort((a, b) =>
+          compareValues(txSortAccessors[txSortKey](a.t), txSortAccessors[txSortKey](b.t), txSortDir) || a.i - b.i
+        )
+        .map(({ t }) => t)
+    : filteredTransactions;
+  const txSort: TableSort<TxSortKey> = {
+    sortKey: txSortKey,
+    sortDir: txSortDir,
+    toggleSort: (key) => {
+      if (txSortKey !== key) { setTxSortKey(key); setTxSortDir('asc'); }
+      else if (txSortDir === 'asc') setTxSortDir('desc');
+      else { setTxSortKey(null); setTxSortDir('asc'); }
+    },
+  };
 
   const getReadinessScore = (status: string) => {
     switch (status) {
@@ -1660,6 +1764,77 @@ export default function ApplicationDetailsPage() {
                       disabled={!revisionComments.trim()}
                     >
                       Send Feedback
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            )}
+
+            {/* Change / Assign Mentor Dialog (admin & super admin) */}
+            {isAdmin && (
+              <Dialog open={showChangeMentorDialog} onOpenChange={(open) => !isChangingMentor && setShowChangeMentorDialog(open)}>
+                <DialogContent className="rounded-xl border-none shadow-2xl bg-white max-w-md w-full p-6">
+                  <DialogHeader>
+                    <DialogTitle className="text-2xl font-black text-slate-900">
+                      {application.mentorId ? 'Change Mentor' : 'Assign Mentor'}
+                    </DialogTitle>
+                    <DialogDescription className="text-slate-500 font-medium pt-2">
+                      The new mentor will get an email and a portal notification about this startup.
+                      {application.mentorName && <> Currently assigned: <strong className="text-slate-700">{application.mentorName}</strong>.</>}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="py-4 space-y-4">
+                    <div className="space-y-2">
+                      <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">New Mentor</Label>
+                      <Select onValueChange={(val) => setChangeMentorId(val || '')} value={changeMentorId}>
+                        <SelectTrigger className="w-full h-12 rounded-xl bg-slate-50 border-none focus:ring-primary/20 font-bold flex justify-between items-center px-4">
+                          <SelectValue>
+                            {changeMentorId
+                              ? mentors.find(m => (m.uid || (m as any).id) === changeMentorId)?.displayName
+                              : 'Choose a mentor...'}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent className="rounded-xl shadow-2xl border-none ring-1 ring-slate-100 bg-white p-1 max-h-72">
+                          {mentors.length === 0 ? (
+                            <SelectItem value="" disabled className="text-slate-400">No mentors found</SelectItem>
+                          ) : (
+                            [...mentors]
+                              .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''))
+                              .map(m => {
+                                const mid = m.uid || (m as any).id;
+                                const isCurrent = mid === application.mentorId;
+                                return (
+                                  <SelectItem key={mid} value={mid} disabled={isCurrent} className="rounded-lg">
+                                    <span className="font-bold">{m.displayName || m.email}</span>
+                                    <span className="text-xs text-slate-400 ml-2">{isCurrent ? '(current)' : m.email}</span>
+                                  </SelectItem>
+                                );
+                              })
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Note to mentor (optional)</Label>
+                      <Textarea
+                        placeholder="e.g. Please focus on go-to-market and the upcoming funding review."
+                        className="rounded-2xl min-h-[90px] bg-slate-50 border-none focus:ring-primary/20 p-4"
+                        value={changeMentorNote}
+                        onChange={(e) => setChangeMentorNote(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button variant="ghost" className="rounded-xl" disabled={isChangingMentor} onClick={() => setShowChangeMentorDialog(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      className="rounded-xl font-bold"
+                      disabled={!changeMentorId || isChangingMentor}
+                      onClick={handleChangeMentor}
+                    >
+                      {isChangingMentor ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : null}
+                      {application.mentorId ? 'Change & Notify' : 'Assign & Notify'}
                     </Button>
                   </DialogFooter>
                 </DialogContent>
@@ -2128,14 +2303,28 @@ export default function ApplicationDetailsPage() {
               <InfoBlock label="Gender" value={application.userGender} />
               <InfoBlock label="Social Category" value={application.userSocialCategory} />
               {application.userCaste && <InfoBlock label="Caste" value={application.userCaste} />}
-              {(application.status === 'Cohort Selected' || application.status === 'Incubated') && (
+              {(application.status === 'Cohort Selected' || application.status === 'Incubated' || isAdmin) && (
                 <div className="space-y-1">
                   <div className="flex items-center space-x-2 text-slate-400">
                     <User className="h-3.5 w-3.5" />
                     <span className="text-[10px] font-black uppercase tracking-wider">Assigned Mentor</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <p className="text-sm font-bold text-slate-900">{application.mentorName || 'None'}</p>
+                    {isAdmin && (
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="h-auto p-0 text-xs font-bold text-primary hover:no-underline flex items-center gap-1"
+                        onClick={() => {
+                          setChangeMentorId('');
+                          setChangeMentorNote('');
+                          setShowChangeMentorDialog(true);
+                        }}
+                      >
+                        <UserCog className="h-3.5 w-3.5" /> {application.mentorId ? 'Change' : 'Assign'}
+                      </Button>
+                    )}
                     {isOwner && application.mentorId && (
                       <Button
                         variant="link"
@@ -3035,15 +3224,15 @@ export default function ApplicationDetailsPage() {
                         <Table>
                           <TableHeader className="bg-slate-100/50 sticky top-0 z-10">
                             <TableRow className="border-slate-100">
-                              <TableHead className="text-[9px] font-black uppercase tracking-widest py-2">Vendor / GST</TableHead>
-                              <TableHead className="text-[9px] font-black uppercase tracking-widest py-2">Phase</TableHead>
-                              <TableHead className="text-[9px] font-black uppercase tracking-widest py-2">Amount</TableHead>
-                              <TableHead className="text-[9px] font-black uppercase tracking-widest py-2">Status</TableHead>
+                              <SortableTableHead sort={txSort} column="vendor" className="text-[9px] font-black uppercase tracking-widest py-2">Vendor / GST</SortableTableHead>
+                              <SortableTableHead sort={txSort} column="phase" className="text-[9px] font-black uppercase tracking-widest py-2">Phase</SortableTableHead>
+                              <SortableTableHead sort={txSort} column="amount" className="text-[9px] font-black uppercase tracking-widest py-2">Amount</SortableTableHead>
+                              <SortableTableHead sort={txSort} column="status" className="text-[9px] font-black uppercase tracking-widest py-2">Status</SortableTableHead>
                               <TableHead className="text-[9px] font-black uppercase tracking-widest py-2 text-right">Actions</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
-                            {filteredTransactions.map((tx) => (
+                            {sortedTransactions.map((tx) => (
                               <TableRow key={tx.id} className="border-slate-100 hover:bg-white transition-colors">
                                 <TableCell className="py-2.5">
                                   <div>
@@ -3593,9 +3782,9 @@ export default function ApplicationDetailsPage() {
                 <div className="space-y-3">
                   {(application.milestones || []).length > 0 ? (
                     (application.milestones || []).map((ms) => (
-                      <div key={ms.id} className="flex flex-col md:flex-row md:items-center justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100 hover:bg-white hover:shadow-sm transition-all gap-4">
+                      <div key={ms.id} className="p-4 bg-slate-50 rounded-2xl border border-slate-100 hover:bg-white hover:shadow-sm transition-all">
                         <div className="flex items-start gap-3">
-                          <div className="mt-1">
+                          <div className="mt-0.5 shrink-0">
                             {ms.status === 'Completed' ? (
                               <CheckCircle2 className="h-5 w-5 text-emerald-500" />
                             ) : ms.status === 'Delayed' ? (
@@ -3604,14 +3793,9 @@ export default function ApplicationDetailsPage() {
                               <Clock className="h-5 w-5 text-slate-400" />
                             )}
                           </div>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <h4 className={cn("text-sm font-bold text-slate-900", ms.status === 'Completed' && "line-through text-slate-400")}>{ms.title}</h4>
-                              {ms.status === 'Pending' && <LivePulseBadge label="Active Target" variant="neutral" pulse />}
-                              {ms.status === 'Completed' && <LivePulseBadge label="Done" variant="success" />}
-                              {ms.status === 'Delayed' && <LivePulseBadge label="Delayed" variant="danger" pulse />}
-                            </div>
-                            {ms.description && <p className="text-xs text-slate-500 mt-0.5">{ms.description}</p>}
+                          <div className="min-w-0 flex-1">
+                            <h4 className={cn("text-sm font-bold text-slate-900 leading-snug", ms.status === 'Completed' && "line-through text-slate-400")}>{ms.title}</h4>
+                            {ms.description && <p className="text-xs text-slate-500 mt-1 leading-relaxed">{ms.description}</p>}
                             {ms.status === 'Completed' && ms.completionDetails && (
                               <div className="mt-3 p-3 bg-emerald-50/40 rounded-xl border border-emerald-100/50 space-y-1 max-w-xl">
                                 <p className="text-[10px] font-black uppercase text-emerald-800 tracking-wider">Completion Proof & Details</p>
@@ -3626,40 +3810,41 @@ export default function ApplicationDetailsPage() {
                                 )}
                               </div>
                             )}
+
+                            {/* Footer: status on the left, actions on the right — identical for every row */}
+                            <div className="mt-3 flex items-center justify-between gap-3 min-h-9">
+                              <div>
+                                {ms.status === 'Pending' && <LivePulseBadge label="Active Target" variant="neutral" pulse />}
+                                {ms.status === 'Completed' && <LivePulseBadge label="Completed" variant="success" />}
+                                {ms.status === 'Delayed' && <LivePulseBadge label="Delayed" variant="danger" pulse />}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {ms.status !== 'Completed' && (isOwner || isAdmin) ? (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => {
+                                      setCompletingMilestone(ms);
+                                      setCompletionDetails('');
+                                      setCompletionDocFile(null);
+                                    }}
+                                    className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md"
+                                  >
+                                    Complete Milestone
+                                  </Button>
+                                ) : null}
+                                {isAdmin && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-9 w-9 p-0 text-rose-600 hover:bg-rose-50 rounded-xl"
+                                    onClick={() => handleDeleteMilestone(ms.id)}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 self-end md:self-center">
-                          {ms.status !== 'Completed' && (isOwner || isAdmin) ? (
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                setCompletingMilestone(ms);
-                                setCompletionDetails('');
-                                setCompletionDocFile(null);
-                              }}
-                              className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md"
-                            >
-                              Complete Milestone
-                            </Button>
-                          ) : null}
-
-                          {ms.status === 'Completed' && (
-                            <Badge className="bg-emerald-100 text-emerald-800 border-none font-bold text-[10px] px-3 py-1">
-                              Completed
-                            </Badge>
-                          )}
-
-                          {isAdmin && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-9 w-9 p-0 text-rose-600 hover:bg-rose-50 rounded-xl"
-                              onClick={() => handleDeleteMilestone(ms.id)}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          )}
                         </div>
                       </div>
                     ))

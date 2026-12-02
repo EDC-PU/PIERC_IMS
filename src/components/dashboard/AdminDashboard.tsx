@@ -33,6 +33,8 @@ import {
   Check,
   X
 } from 'lucide-react';
+import { SortableTableHead } from "@/components/ui/sortable-table-head";
+import { useTableSort } from "@/lib/use-table-sort";
 import {
   AreaChart,
   Area,
@@ -400,6 +402,14 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
     name: month,
     applications: monthlyData[month] || 0
   }));
+
+  const { sorted: sortedRecentEvents, sort: eventSort } = useTableSort(events.slice(0, 5), {
+    title: (e) => e.title,
+    audience: (e) => (e.targetAudience || []).join(", "),
+    format: (e) => `${e.date || ""} ${e.time || ""}`.trim(),
+    registrations: (e) => e.registeredUsers?.length || 0,
+    status: (e) => e.status,
+  });
 
   if (loading) {
     return (
@@ -929,15 +939,15 @@ export default function AdminDashboard({ user }: AdminDashboardProps) {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="font-bold text-[10px] uppercase text-slate-400">Event Title</TableHead>
-                      <TableHead className="font-bold text-[10px] uppercase text-slate-400">Target Audience</TableHead>
-                      <TableHead className="font-bold text-[10px] uppercase text-slate-400">Format</TableHead>
-                      <TableHead className="font-bold text-[10px] uppercase text-slate-400 text-center">Registrations</TableHead>
-                      <TableHead className="font-bold text-[10px] uppercase text-slate-400 text-center">Status</TableHead>
+                      <SortableTableHead sort={eventSort} column="title" className="font-bold text-[10px] uppercase text-slate-400">Event Title</SortableTableHead>
+                      <SortableTableHead sort={eventSort} column="audience" className="font-bold text-[10px] uppercase text-slate-400">Target Audience</SortableTableHead>
+                      <SortableTableHead sort={eventSort} column="format" className="font-bold text-[10px] uppercase text-slate-400">Format</SortableTableHead>
+                      <SortableTableHead sort={eventSort} column="registrations" className="font-bold text-[10px] uppercase text-slate-400 text-center">Registrations</SortableTableHead>
+                      <SortableTableHead sort={eventSort} column="status" className="font-bold text-[10px] uppercase text-slate-400 text-center">Status</SortableTableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {events.slice(0, 5).map((evt) => (
+                    {sortedRecentEvents.map((evt) => (
                       <TableRow key={evt.id}>
                         <TableCell className="font-black text-xs text-slate-800">{evt.title}</TableCell>
                         <TableCell>
